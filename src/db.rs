@@ -11,6 +11,18 @@ pub struct NoteEntry {
     pub updated_at: String,
 }
 
+#[derive(Clone)]
+pub struct TodoEntry {
+    pub id: i64,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub tags: Vec<String>,
+    pub notify_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 fn db_path() -> Result<std::path::PathBuf> {
     let home = dirs::home_dir().context("Could not determine home directory")?;
     let dir = home.join(".scrap");
@@ -36,6 +48,22 @@ pub fn get_db() -> Result<Connection> {
             WHEN old.updated_at <> CURRENT_TIMESTAMP
         BEGIN
             UPDATE notes SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+        END;
+        CREATE TABLE IF NOT EXISTS todos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'open',
+            priority TEXT NOT NULL DEFAULT 'med',
+            tags JSON,
+            notify_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TRIGGER IF NOT EXISTS update_todos_updated_at
+            AFTER UPDATE ON todos
+            WHEN old.updated_at <> CURRENT_TIMESTAMP
+        BEGIN
+            UPDATE todos SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
         END;",
     )?;
     // Migration: add summary columns if they don't exist
@@ -152,4 +180,98 @@ pub fn list_notes(conn: &Connection) -> Result<Vec<NoteEntry>> {
         notes.push(row?);
     }
     Ok(notes)
+}
+
+pub fn insert_todo(conn: &Connection, title: &str, priority: &str, tags: &[String], notify_at: Option<&str>) -> Result<()> {
+    let tags_json = serde_json::to_string(tags)?;
+    conn.execute(
+        "INSERT INTO todos (title, priority, tags, notify_at) VALUES (?1, ?2, ?3, ?4)",
+        params![title, priority, tags_json, notify_at],
+    )?;
+    Ok(())
+}
+
+pub fn get_todo(conn: &Connection, title: &str) -> Result<Option<TodoEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, status, priority, tags, notify_at, created_at, updated_at FROM todos WHERE title = ?1"
+    )?;
+    let mut rows = stmt.query(params![title])?;
+    match rows.next()? {
+        Some(row) => {
+            let tags_str: String = row.get(4)?;
+            let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
+            let notify_at: Option<String> = row.get(5)?;
+            Ok(Some(TodoEntry {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                status: row.get(2)?,
+                priority: row.get(3)?,
+                tags,
+                notify_at,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+pub fn list_todos(conn: &Connection, include_done: bool) -> Result<Vec<TodoEntry>> {
+    let query = if include_done {
+        "SELECT id, title, status, priority, tags, notify_at, created_at, updated_at FROM todos ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'med' THEN 2 WHEN 'low' THEN 3 END, created_at"
+    } else {
+        "SELECT id, title, status, priority, tags, notify_at, created_at, updated_at FROM todos WHERE status = 'open' ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'med' THEN 2 WHEN 'low' THEN 3 END, created_at"
+    };
+    let mut stmt = conn.prepare(query)?;
+    let rows = stmt.query_map([], |row| {
+        let tags_str: String = row.get(4)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
+        let notify_at: Option<String> = row.get(5)?;
+        Ok(TodoEntry {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            status: row.get(2)?,
+            priority: row.get(3)?,
+            tags,
+            notify_at,
+            created_at: row.get(6)?,
+            updated_at: row.get(7)?,
+        })
+    })?;
+    let mut todos = Vec::new();
+    for row in rows {
+        todos.push(row?);
+    }
+    Ok(todos)
+}
+
+pub fn update_todo_status(conn: &Connection, id: i64, status: &str) -> Result<()> {
+    conn.execute("UPDATE todos SET status = ?1 WHERE id = ?2", params![status, id])?;
+    Ok(())
+}
+
+pub fn update_todo_title(conn: &Connection, id: i64, title: &str) -> Result<()> {
+    conn.execute("UPDATE todos SET title = ?1 WHERE id = ?2", params![title, id])?;
+    Ok(())
+}
+
+pub fn update_todo_priority(conn: &Connection, id: i64, priority: &str) -> Result<()> {
+    conn.execute("UPDATE todos SET priority = ?1 WHERE id = ?2", params![priority, id])?;
+    Ok(())
+}
+
+pub fn update_todo_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<()> {
+    let tags_json = serde_json::to_string(tags)?;
+    conn.execute("UPDATE todos SET tags = ?1 WHERE id = ?2", params![tags_json, id])?;
+    Ok(())
+}
+
+pub fn update_todo_notify(conn: &Connection, id: i64, notify_at: Option<&str>) -> Result<()> {
+    conn.execute("UPDATE todos SET notify_at = ?1 WHERE id = ?2", params![notify_at, id])?;
+    Ok(())
+}
+
+pub fn delete_todo(conn: &Connection, title: &str) -> Result<bool> {
+    let count = conn.execute("DELETE FROM todos WHERE title = ?1", params![title])?;
+    Ok(count > 0)
 }
