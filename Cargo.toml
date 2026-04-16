@@ -19,3 +19,4 @@ crossterm = "0.28"
 tui-md = { git = "https://github.com/davecusatis/tui-md.git" }
 reqwest = { version = "0.12", features = ["blocking", "json"] }
 arboard = "3"
+chrono = "0.4.44"
