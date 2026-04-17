@@ -12,6 +12,7 @@ pub struct NoteEntry {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct TodoEntry {
     pub id: i64,
     pub title: String,
