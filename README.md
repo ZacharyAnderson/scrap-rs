@@ -1,6 +1,6 @@
 # scrap
 
-A CLI note-taking app with a TUI, tag-based organization, and LLM-powered summaries.
+A CLI note-taking and todo app with a TUI, tag-based organization, and LLM-powered summaries.
 
 ## Requirements
 
@@ -32,14 +32,17 @@ scrap
 
 **Layout:** Note list and tag panel on the left, markdown preview on the right.
 
-**Keybindings:**
+#### Notes View (default)
 
 | Key | Action |
 |-----|--------|
 | `j` / `k` | Navigate notes |
 | `/` | Search notes |
-| `Tab` | Switch focus between notes and tags |
+| `c` | Create a new note |
+| `Enter` | Open selected note in editor |
+| `Tab` | Cycle focus: note list → tag panel → preview |
 | `:` | Enter command mode |
+| `T` | Switch to Todos view |
 | `q` | Quit |
 
 **Command mode (`:`):**
@@ -51,31 +54,64 @@ scrap
 | `t` | Add/remove tags on selected note |
 | `s` | Summarize selected note (requires API key) |
 
-**Tag panel:** Press `Enter` to toggle tag filters. Select multiple tags to narrow results. `Esc` clears all filters.
+#### Todos View
 
-**Tag autocomplete:** When adding or editing tags, start typing and suggestions will appear based on existing tags:
+Press `T` from Notes view to toggle into Todos view.
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Navigate todos |
+| `/` | Search todos |
+| `c` | Create a new todo (title → priority → tags) |
+| `Enter` | Toggle done/open status |
+| `d` | Delete selected todo |
+| `Tab` | Switch focus to tag panel |
+| `T` | Switch back to Notes view |
+| `q` | Quit |
+
+**Creating a todo:** Press `c`, then:
+1. Type the title and press `Enter`
+2. Select priority: `1` = high, `2` = med, `3` = low
+3. Type space-separated tags (with autocomplete) and press `Enter`
+
+#### Tag Panel
+
+Navigate to the tag panel with `Tab`. Tags are scoped to the current view (note tags in Notes view, todo tags in Todos view).
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Navigate tags |
+| `Enter` | Toggle tag filter (supports multiple) |
+| `Tab` | Move to next focus area |
+| `Esc` | Clear all filters, return to list |
+
+#### Tag Autocomplete
+
+When adding or editing tags, suggestions appear based on existing tags:
 
 | Key | Action |
 |-----|--------|
 | `Tab` | Accept highlighted suggestion |
 | `↑` / `↓` | Navigate suggestions |
 
-**Preview pane:** Press `Tab` twice to focus the preview, then use vim-style navigation:
+#### Preview Pane
+
+Press `Tab` to cycle into the preview pane (Notes view only), then use vim-style navigation:
 
 | Key | Action |
 |-----|--------|
 | `j` / `k` | Scroll one line |
-| `Ctrl+d` | Scroll down half page |
-| `Ctrl+u` | Scroll up half page |
-| `gg` | Go to top |
-| `G` | Go to bottom |
+| `Ctrl+d` / `Ctrl+u` | Scroll half page down/up |
+| `gg` / `G` | Go to top / bottom |
+| `V` | Enter visual line mode |
+| `y` | Yank selection (visual mode, copies to clipboard) |
 | `Tab` | Toggle note/summary view |
-| `Esc` | Return to note list |
+| `Esc` | Exit visual mode or return to note list |
 
-### CLI Commands
+### Note Commands
 
 ```sh
-scrap add <name> [tags...]      # Create a new note
+scrap add <name> [tags...]      # Create a new note (opens editor)
 scrap open <name>               # Edit an existing note
 scrap delete <name>             # Delete a note
 scrap edit-tag --add <name> [tags...]     # Add tags
@@ -89,6 +125,34 @@ Note names can contain spaces when quoted:
 scrap add "my note name" tag1 tag2
 scrap open "my note name"
 ```
+
+### Todo Commands
+
+```sh
+scrap todo add <title> [-p PRIORITY] [-t TAGS...] [-n NOTIFY]
+scrap todo list [--all] [--tag TAG] [--priority PRIORITY]
+scrap todo done <title>
+scrap todo edit <title> [--name NEW] [--priority P] [--tags T...] [--notify N] [--no-notify]
+scrap todo rm <title>
+```
+
+**Examples:**
+
+```sh
+scrap todo add "fix login bug" -p high -t backend auth
+scrap todo add "review PR" -n 2h               # notify in 2 hours
+scrap todo add "standup" -n 9:00am              # notify at 9am today
+scrap todo list                                 # open todos only
+scrap todo list --all                           # include completed
+scrap todo list --tag backend --priority high   # filtered
+scrap todo done "fix login bug"
+scrap todo edit "review PR" --priority low --no-notify
+scrap todo rm "review PR"
+```
+
+**Priority:** `low`, `med` (default), `high`
+
+**Notify times:** Relative (`30m`, `2h`, `1d`) or absolute (`9:00am`, `14:30`)
 
 ### Piped / Programmatic Commands
 
@@ -133,7 +197,7 @@ In the TUI, press `:s` on a selected note to generate or view a summary.
 
 ## Data
 
-Notes are stored in a SQLite database at `~/.scrap/scrap.db`.
+All data is stored in a SQLite database at `~/.scrap/scrap.db`. Notes and todos share the same database and tag namespace.
 
 ## Releasing
 
