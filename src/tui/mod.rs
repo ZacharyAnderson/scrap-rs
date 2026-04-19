@@ -295,7 +295,11 @@ impl App {
 
     pub fn refresh_todos(&mut self) -> Result<()> {
         self.todos = db::list_todos(&self.conn, false)?;
+        self.all_tags = compute_tags_from_todos(&self.todos.iter().collect::<Vec<_>>());
         self.apply_todo_filter();
+        if self.selected_tag >= self.all_tags.len() && !self.all_tags.is_empty() {
+            self.selected_tag = self.all_tags.len() - 1;
+        }
         Ok(())
     }
 
@@ -322,6 +326,18 @@ impl App {
             .collect();
         if self.selected_todo >= self.filtered_todos.len() {
             self.selected_todo = 0;
+        }
+        // Recompute visible tags from filtered todos
+        let filtered_todos_ref: Vec<&db::TodoEntry> = self
+            .filtered_todos
+            .iter()
+            .map(|&i| &self.todos[i])
+            .collect();
+        self.visible_tags = compute_tags_from_todos(&filtered_todos_ref);
+        if self.selected_tag >= self.visible_tags.len() && !self.visible_tags.is_empty() {
+            self.selected_tag = self.visible_tags.len() - 1;
+        } else if self.visible_tags.is_empty() {
+            self.selected_tag = 0;
         }
     }
 
@@ -359,6 +375,21 @@ fn compute_tags_from_refs(notes: &[&NoteEntry]) -> Vec<TagEntry> {
     let mut map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for note in notes {
         for tag in &note.tags {
+            *map.entry(tag.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut tags: Vec<TagEntry> = map
+        .into_iter()
+        .map(|(name, count)| TagEntry { name, count })
+        .collect();
+    tags.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
+    tags
+}
+
+fn compute_tags_from_todos(todos: &[&db::TodoEntry]) -> Vec<TagEntry> {
+    let mut map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for todo in todos {
+        for tag in &todo.tags {
             *map.entry(tag.clone()).or_insert(0) += 1;
         }
     }
