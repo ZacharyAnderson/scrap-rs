@@ -8,7 +8,7 @@ use ratatui::prelude::*;
 
 use std::time::{Duration, Instant};
 
-use super::{App, Focus, Mode, PreviewTab};
+use super::{App, Focus, Mode, PreviewTab, View};
 use crate::db;
 use crate::llm;
 use crate::utils;
@@ -18,8 +18,10 @@ pub fn handle_key(
     key: KeyEvent,
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
 ) -> Result<()> {
-    // Preview focus is handled regardless of mode
-    if app.focus == Focus::Preview && (app.mode == Mode::Normal || app.mode == Mode::VisualLine) {
+    // Preview focus is handled regardless of mode (Notes view only)
+    if app.focus == Focus::Preview
+        && (app.mode == Mode::Normal || app.mode == Mode::VisualLine)
+    {
         return handle_preview(app, key);
     }
 
@@ -32,6 +34,11 @@ pub fn handle_key(
         Mode::AddNoteTags => handle_add_note_tags(app, key, terminal),
         Mode::EditTagsAdd | Mode::EditTagsRemove => handle_edit_tags(app, key),
         Mode::VisualLine => Ok(()), // Handled by preview focus guard above
+        Mode::TodoNormal => handle_todo_normal(app, key),
+        Mode::TodoSearch => handle_todo_search(app, key),
+        Mode::AddTodoTitle => handle_add_todo_title(app, key),
+        Mode::AddTodoPriority => handle_add_todo_priority(app, key),
+        Mode::AddTodoTags => handle_add_todo_tags(app, key),
     }
 }
 
@@ -79,6 +86,13 @@ fn handle_normal(app: &mut App, key: KeyEvent, terminal: &mut Terminal<Crossterm
             app.visual_anchor = None;
             clear_summary(app);
         }
+        KeyCode::Char('T') => {
+            app.view = View::Todos;
+            app.mode = Mode::TodoNormal;
+            app.focus = Focus::NoteList;
+            app.refresh_todos()?;
+            app.status_message = None;
+        }
         _ => {}
     }
     Ok(())
@@ -101,6 +115,9 @@ fn handle_preview(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.preview_cursor = 0;
                 app.preview_scroll = 0;
                 app.pending_g = false;
+                if app.view == View::Todos {
+                    app.mode = Mode::TodoNormal;
+                }
             }
             _ => {}
         }
@@ -204,6 +221,9 @@ fn handle_preview(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.preview_scroll = 0;
                 app.preview_cursor = 0;
                 app.pending_g = false;
+                if app.view == View::Todos {
+                    app.mode = Mode::TodoNormal;
+                }
             }
         }
         KeyCode::Char(':') => {
@@ -293,8 +313,13 @@ fn handle_tag_browse(app: &mut App, key: KeyEvent) -> Result<()> {
                 } else {
                     app.active_tag_filters.push(tag_name);
                 }
-                app.apply_filter();
-                app.selected = 0;
+                if app.view == View::Todos {
+                    app.apply_todo_filter();
+                    app.selected_todo = 0;
+                } else {
+                    app.apply_filter();
+                    app.selected = 0;
+                }
                 if app.active_tag_filters.is_empty() {
                     app.status_message = None;
                 } else {
@@ -304,17 +329,29 @@ fn handle_tag_browse(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Esc => {
             app.active_tag_filters.clear();
-            app.apply_filter();
-            app.selected = 0;
-            app.focus = Focus::NoteList;
-            app.mode = Mode::Normal;
+            if app.view == View::Todos {
+                app.apply_todo_filter();
+                app.selected_todo = 0;
+                app.focus = Focus::NoteList;
+                app.mode = Mode::TodoNormal;
+            } else {
+                app.apply_filter();
+                app.selected = 0;
+                app.focus = Focus::NoteList;
+                app.mode = Mode::Normal;
+            }
             app.status_message = None;
         }
         KeyCode::Tab => {
-            app.focus = Focus::Preview;
-            app.mode = Mode::Normal;
-            app.preview_scroll = 0;
-            app.preview_cursor = 0;
+            if app.view == View::Todos {
+                app.focus = Focus::NoteList;
+                app.mode = Mode::TodoNormal;
+            } else {
+                app.focus = Focus::Preview;
+                app.mode = Mode::Normal;
+                app.preview_scroll = 0;
+                app.preview_cursor = 0;
+            }
         }
         KeyCode::Char(':') => {
             app.focus = Focus::NoteList;
@@ -574,6 +611,198 @@ fn handle_edit_tags(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char(c) => {
             app.input_buffer.push(c);
             app.update_tag_suggestions(&app.input_buffer.clone());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn handle_todo_normal(app: &mut App, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Char('q') => app.should_quit = true,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.move_todo_selection(1);
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.move_todo_selection(-1);
+        }
+        KeyCode::Char('T') => {
+            app.view = View::Notes;
+            app.mode = Mode::Normal;
+            app.focus = Focus::NoteList;
+            app.refresh_notes()?;
+            app.status_message = None;
+        }
+        KeyCode::Char('c') => {
+            app.todo_add_title.clear();
+            app.todo_add_priority.clear();
+            app.tags_buffer.clear();
+            app.mode = Mode::AddTodoTitle;
+        }
+        KeyCode::Enter => {
+            if let Some(todo) = app.selected_todo() {
+                let id = todo.id;
+                let title = todo.title.clone();
+                let new_status = if todo.status == "done" { "pending" } else { "done" };
+                db::update_todo_status(&app.conn, id, new_status)?;
+                app.refresh_todos()?;
+                app.status_message = Some(format!("'{}' marked {}", title, new_status));
+                app.status_expires = Some(Instant::now() + Duration::from_secs(3));
+            }
+        }
+        KeyCode::Char('d') => {
+            if let Some(todo) = app.selected_todo() {
+                let title = todo.title.clone();
+                if db::delete_todo(&app.conn, &title)? {
+                    app.refresh_todos()?;
+                    app.status_message = Some(format!("Deleted '{}'", title));
+                    app.status_expires = Some(Instant::now() + Duration::from_secs(3));
+                }
+            }
+        }
+        KeyCode::Char('/') => {
+            app.mode = Mode::TodoSearch;
+            app.todo_search_query.clear();
+            app.apply_todo_filter();
+            app.selected_todo = 0;
+            app.status_message = None;
+        }
+        KeyCode::Tab => {
+            app.focus = Focus::TagPanel;
+            app.mode = Mode::TagBrowse;
+            app.status_message = None;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn handle_todo_search(app: &mut App, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            app.todo_search_query.clear();
+            app.apply_todo_filter();
+            app.selected_todo = 0;
+            app.mode = Mode::TodoNormal;
+        }
+        KeyCode::Enter => {
+            app.mode = Mode::TodoNormal;
+        }
+        KeyCode::Backspace => {
+            app.todo_search_query.pop();
+            app.apply_todo_filter();
+            app.selected_todo = 0;
+        }
+        KeyCode::Char(c) => {
+            app.todo_search_query.push(c);
+            app.apply_todo_filter();
+            app.selected_todo = 0;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn handle_add_todo_title(app: &mut App, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            app.mode = Mode::TodoNormal;
+        }
+        KeyCode::Enter => {
+            let title = app.todo_add_title.trim().to_string();
+            if title.is_empty() {
+                app.status_message = Some("Title cannot be empty".to_string());
+                return Ok(());
+            }
+            app.todo_add_title = title;
+            app.todo_add_priority.clear();
+            app.mode = Mode::AddTodoPriority;
+        }
+        KeyCode::Backspace => {
+            app.todo_add_title.pop();
+        }
+        KeyCode::Char(c) => {
+            app.todo_add_title.push(c);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn handle_add_todo_priority(app: &mut App, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            app.mode = Mode::TodoNormal;
+        }
+        KeyCode::Char('1') => {
+            app.todo_add_priority = "high".to_string();
+            app.tags_buffer.clear();
+            app.tag_suggestions.clear();
+            app.selected_suggestion = 0;
+            app.mode = Mode::AddTodoTags;
+        }
+        KeyCode::Char('2') => {
+            app.todo_add_priority = "med".to_string();
+            app.tags_buffer.clear();
+            app.tag_suggestions.clear();
+            app.selected_suggestion = 0;
+            app.mode = Mode::AddTodoTags;
+        }
+        KeyCode::Char('3') => {
+            app.todo_add_priority = "low".to_string();
+            app.tags_buffer.clear();
+            app.tag_suggestions.clear();
+            app.selected_suggestion = 0;
+            app.mode = Mode::AddTodoTags;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn handle_add_todo_tags(app: &mut App, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            app.mode = Mode::TodoNormal;
+            app.tag_suggestions.clear();
+            app.selected_suggestion = 0;
+        }
+        KeyCode::Tab => {
+            if !app.tag_suggestions.is_empty() {
+                let mut buf = app.tags_buffer.clone();
+                app.accept_tag_suggestion(&mut buf);
+                app.tags_buffer = buf;
+            }
+        }
+        KeyCode::Up => {
+            app.move_suggestion_selection(-1);
+        }
+        KeyCode::Down => {
+            app.move_suggestion_selection(1);
+        }
+        KeyCode::Enter => {
+            let tags: Vec<String> = app
+                .tags_buffer
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
+            let title = app.todo_add_title.clone();
+            let priority = app.todo_add_priority.clone();
+            db::insert_todo(&app.conn, &title, &priority, &tags, None)?;
+            app.refresh_todos()?;
+            app.status_message = Some(format!("Todo '{}' created", title));
+            app.status_expires = Some(Instant::now() + Duration::from_secs(3));
+            app.mode = Mode::TodoNormal;
+            app.tag_suggestions.clear();
+            app.selected_suggestion = 0;
+        }
+        KeyCode::Backspace => {
+            app.tags_buffer.pop();
+            app.update_tag_suggestions(&app.tags_buffer.clone());
+        }
+        KeyCode::Char(c) => {
+            app.tags_buffer.push(c);
+            app.update_tag_suggestions(&app.tags_buffer.clone());
         }
         _ => {}
     }

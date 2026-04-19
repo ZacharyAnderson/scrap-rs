@@ -3,7 +3,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use super::{App, Focus, Mode, PreviewTab};
+use super::{App, Focus, Mode, PreviewTab, View};
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
@@ -21,14 +21,24 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
         .split(main_chunks[0]);
 
-    draw_note_list(f, app, left_chunks[0]);
-    draw_tag_panel(f, app, left_chunks[1]);
-    draw_preview(f, app, main_chunks[1]);
+    match app.view {
+        View::Notes => {
+            draw_note_list(f, app, left_chunks[0]);
+            draw_tag_panel(f, app, left_chunks[1]);
+            draw_preview(f, app, main_chunks[1]);
+        }
+        View::Todos => {
+            draw_todo_list(f, app, left_chunks[0]);
+            draw_tag_panel(f, app, left_chunks[1]);
+            draw_todo_preview(f, app, main_chunks[1]);
+        }
+    }
     draw_status_bar(f, app, chunks[1]);
 
     match app.mode {
-        Mode::Search => draw_search_popup(f, app),
-        Mode::AddNoteName | Mode::AddNoteTags | Mode::EditTagsAdd | Mode::EditTagsRemove => {
+        Mode::Search | Mode::TodoSearch => draw_search_popup(f, app),
+        Mode::AddNoteName | Mode::AddNoteTags | Mode::EditTagsAdd | Mode::EditTagsRemove
+        | Mode::AddTodoTitle | Mode::AddTodoPriority | Mode::AddTodoTags => {
             draw_input_modal(f, app);
         }
         _ => {}
@@ -225,6 +235,99 @@ fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(paragraph, area);
 }
 
+fn draw_todo_list(f: &mut Frame, app: &App, area: Rect) {
+    let items: Vec<ListItem> = app
+        .filtered_todos
+        .iter()
+        .map(|&idx| {
+            let todo = &app.todos[idx];
+            let (indicator, indicator_color) = match todo.priority.as_str() {
+                "high" => ("! ", Color::Red),
+                "med" => ("- ", Color::Yellow),
+                _ => (". ", Color::DarkGray),
+            };
+            let done_prefix = if todo.status == "done" { "\u{2713} " } else { "" };
+            let text = format!("{}{}{}", done_prefix, indicator, todo.title);
+            let style = if todo.status == "done" {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                Style::default().fg(indicator_color)
+            };
+            ListItem::new(text).style(style)
+        })
+        .collect();
+
+    let title = if app.active_tag_filters.is_empty() {
+        format!("Todos ({})", app.filtered_todos.len())
+    } else {
+        format!(
+            "Todos [{}] ({})",
+            app.active_tag_filters.join(", "),
+            app.filtered_todos.len()
+        )
+    };
+
+    let border_style =
+        if app.focus == Focus::NoteList && (app.mode == Mode::TodoNormal || app.mode == Mode::TagBrowse) {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default()
+        };
+
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(border_style),
+        )
+        .highlight_style(
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+
+    let mut state = ListState::default();
+    if !app.filtered_todos.is_empty() {
+        state.select(Some(app.selected_todo));
+    }
+
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_todo_preview(f: &mut Frame, app: &App, area: Rect) {
+    let (title, content) = match app.selected_todo() {
+        Some(todo) => {
+            let tags_str = if todo.tags.is_empty() {
+                "none".to_string()
+            } else {
+                todo.tags.join(", ")
+            };
+            let notify_str = todo
+                .notify_at
+                .as_deref()
+                .unwrap_or("none");
+            let text = format!(
+                "Title:    {}\nStatus:   {}\nPriority: {}\nTags:     {}\nNotify:   {}\nCreated:  {}\nUpdated:  {}",
+                todo.title, todo.status, todo.priority, tags_str, notify_str, todo.created_at, todo.updated_at
+            );
+            (todo.title.clone(), text)
+        }
+        None => ("Preview".to_string(), "No todo selected".to_string()),
+    };
+
+    let paragraph = Paragraph::new(content)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title),
+        )
+        .wrap(Wrap { trim: false });
+
+    f.render_widget(paragraph, area);
+}
+
 /// Apply a background color to all spans in a line.
 fn apply_line_bg(line: Line<'static>, bg: Color) -> Line<'static> {
     Line::from(
@@ -246,6 +349,9 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         Mode::EditTagsAdd => (" EDIT TAGS [+] ", Color::Green),
         Mode::EditTagsRemove => (" EDIT TAGS [-] ", Color::Green),
         Mode::VisualLine => (" VISUAL LINE ", Color::Magenta),
+        Mode::TodoNormal => (" TODOS ", Color::Magenta),
+        Mode::TodoSearch => (" SEARCH ", Color::Yellow),
+        Mode::AddTodoTitle | Mode::AddTodoPriority | Mode::AddTodoTags => (" ADD TODO ", Color::Green),
     };
 
     let key_style = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
@@ -257,7 +363,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         None => {
             let bindings: &[(&str, &str)] = match app.mode {
                 Mode::Normal if app.focus == Focus::Preview => &[("j/k", "move"), ("V", "visual"), ("^d/^u", "½page"), ("gg/G", "top/bottom"), ("Tab", "toggle"), ("Esc", "back")],
-                Mode::Normal => &[("Enter", "open"), ("c", "create"), ("/", "search"), (":", "cmd"), ("Tab", "tags")],
+                Mode::Normal => &[("Enter", "open"), ("c", "create"), ("/", "search"), (":", "cmd"), ("Tab", "tags"), ("T", "todos")],
                 Mode::TagBrowse => &[("Enter", "filter"), ("Esc", "clear & back"), ("Tab", "notes"), (":", "command")],
                 Mode::Search => &[("Enter", "confirm"), ("Esc", "cancel")],
                 Mode::Command => &[("o", "open"), ("a", "add"), ("t", "tags"), ("s", "summarize"), ("Esc", "cancel")],
@@ -265,6 +371,11 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
                 Mode::AddNoteTags => &[("Tab", "complete"), ("↑/↓", "select"), ("Enter", "open editor"), ("Esc", "cancel")],
                 Mode::EditTagsAdd | Mode::EditTagsRemove => &[("Tab", "complete/toggle"), ("↑/↓", "select"), ("Enter", "apply"), ("Esc", "cancel")],
                 Mode::VisualLine => &[("j/k", "extend"), ("y", "yank"), ("V", "exit"), ("Esc", "cancel")],
+                Mode::TodoNormal => &[("j/k", "move"), ("c", "create"), ("Enter", "done"), ("d", "delete"), ("/", "search"), ("Tab", "tags"), ("T", "notes")],
+                Mode::TodoSearch => &[("Enter", "confirm"), ("Esc", "cancel")],
+                Mode::AddTodoTitle => &[("Enter", "next"), ("Esc", "cancel")],
+                Mode::AddTodoPriority => &[("1", "high"), ("2", "med"), ("3", "low"), ("Esc", "cancel")],
+                Mode::AddTodoTags => &[("Tab", "complete"), ("↑/↓", "select"), ("Enter", "create"), ("Esc", "cancel")],
             };
             let mut spans = vec![Span::raw(" ")];
             for (i, (key, desc)) in bindings.iter().enumerate() {
@@ -295,6 +406,33 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_input_modal(f: &mut Frame, app: &App) {
+    // Special rendering for AddTodoPriority
+    if app.mode == Mode::AddTodoPriority {
+        let area = centered_rect(50, 7, f.area());
+        f.render_widget(Clear, area);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title("Set Priority");
+        let lines = vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("  1 ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                Span::raw("High"),
+            ]),
+            Line::from(vec![
+                Span::styled("  2 ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                Span::raw("Medium"),
+            ]),
+            Line::from(vec![
+                Span::styled("  3 ", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::raw("Low"),
+            ]),
+        ];
+        let paragraph = Paragraph::new(lines).block(block);
+        f.render_widget(paragraph, area);
+        return;
+    }
+
     let has_suggestions = !app.tag_suggestions.is_empty();
     let height = if has_suggestions { 5 + app.tag_suggestions.len() as u16 } else { 5 };
     let area = centered_rect(50, height, f.area());
@@ -304,6 +442,8 @@ fn draw_input_modal(f: &mut Frame, app: &App) {
         Mode::AddNoteTags => ("Add Note - Tags (space-separated)", &app.tags_buffer, true),
         Mode::EditTagsAdd => ("Edit Tags [Add] (space-separated)", &app.input_buffer, true),
         Mode::EditTagsRemove => ("Edit Tags [Remove] (space-separated)", &app.input_buffer, true),
+        Mode::AddTodoTitle => ("Add Todo - Title", &app.todo_add_title, false),
+        Mode::AddTodoTags => ("Add Todo - Tags (space-separated)", &app.tags_buffer, true),
         _ => return,
     };
 
@@ -314,7 +454,7 @@ fn draw_input_modal(f: &mut Frame, app: &App) {
     if show_suggestions && has_suggestions {
         // Build content with input and suggestions
         let mut lines = vec![Line::from(format!("> {}", input))];
-        lines.push(Line::from("─".repeat(area.width.saturating_sub(2) as usize)));
+        lines.push(Line::from("\u{2500}".repeat(area.width.saturating_sub(2) as usize)));
         for (i, suggestion) in app.tag_suggestions.iter().enumerate() {
             let style = if i == app.selected_suggestion {
                 Style::default().fg(Color::Black).bg(Color::Cyan)
@@ -340,11 +480,16 @@ fn draw_search_popup(f: &mut Frame, app: &App) {
 
     f.render_widget(Clear, popup);
 
+    let query = match app.mode {
+        Mode::TodoSearch => &app.todo_search_query,
+        _ => &app.search_query,
+    };
+
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" Search ")
         .border_style(Style::default().fg(Color::Yellow));
-    let input = Paragraph::new(format!("/{}", app.search_query)).block(block);
+    let input = Paragraph::new(format!("/{}", query)).block(block);
     f.render_widget(input, popup);
 }
 

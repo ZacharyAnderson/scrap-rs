@@ -26,6 +26,11 @@ pub enum Mode {
     EditTagsRemove,
     TagBrowse,
     VisualLine,
+    TodoNormal,
+    TodoSearch,
+    AddTodoTitle,
+    AddTodoPriority,
+    AddTodoTags,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +44,12 @@ pub enum Focus {
 pub enum PreviewTab {
     Note,
     Summary,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum View {
+    Notes,
+    Todos,
 }
 
 #[derive(Clone)]
@@ -77,6 +88,13 @@ pub struct App {
     pub preview_cursor: usize,
     pub visual_anchor: Option<usize>,
     pub yank_register: Option<String>,
+    pub view: View,
+    pub todos: Vec<db::TodoEntry>,
+    pub filtered_todos: Vec<usize>,
+    pub selected_todo: usize,
+    pub todo_search_query: String,
+    pub todo_add_title: String,
+    pub todo_add_priority: String,
 }
 
 impl App {
@@ -114,6 +132,13 @@ impl App {
             preview_cursor: 0,
             visual_anchor: None,
             yank_register: None,
+            view: View::Notes,
+            todos: Vec::new(),
+            filtered_todos: Vec::new(),
+            selected_todo: 0,
+            todo_search_query: String::new(),
+            todo_add_title: String::new(),
+            todo_add_priority: String::new(),
         }
     }
 
@@ -267,6 +292,52 @@ impl App {
             .map(|c| c.lines().map(|l| l.to_string()).collect())
             .unwrap_or_default()
     }
+
+    pub fn refresh_todos(&mut self) -> Result<()> {
+        self.todos = db::list_todos(&self.conn, false)?;
+        self.apply_todo_filter();
+        Ok(())
+    }
+
+    pub fn apply_todo_filter(&mut self) {
+        let query = self.todo_search_query.to_lowercase();
+        self.filtered_todos = self
+            .todos
+            .iter()
+            .enumerate()
+            .filter(|(_, todo)| {
+                if !self.active_tag_filters.is_empty()
+                    && !todo.tags.iter().any(|t| self.active_tag_filters.contains(t))
+                {
+                    return false;
+                }
+                if query.is_empty() {
+                    true
+                } else {
+                    todo.title.to_lowercase().contains(&query)
+                        || todo.tags.iter().any(|t| t.to_lowercase().contains(&query))
+                }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if self.selected_todo >= self.filtered_todos.len() {
+            self.selected_todo = 0;
+        }
+    }
+
+    pub fn selected_todo(&self) -> Option<&db::TodoEntry> {
+        self.filtered_todos
+            .get(self.selected_todo)
+            .and_then(|&idx| self.todos.get(idx))
+    }
+
+    pub fn move_todo_selection(&mut self, delta: i32) {
+        let len = self.filtered_todos.len();
+        if len == 0 {
+            return;
+        }
+        self.selected_todo = ((self.selected_todo as i32 + delta).rem_euclid(len as i32)) as usize;
+    }
 }
 
 fn compute_tags(notes: &[NoteEntry]) -> Vec<TagEntry> {
@@ -303,6 +374,7 @@ pub fn run() -> Result<()> {
     let conn = db::get_db()?;
     let notes = db::list_notes(&conn)?;
     let mut app = App::new(conn, notes);
+    app.refresh_todos()?;
 
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
